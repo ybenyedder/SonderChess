@@ -12,6 +12,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -55,6 +56,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -272,7 +274,23 @@ fun ReviewScreen(
             Box(Modifier.background(if (backgroundIsDark) Color.Transparent else C.bg.copy(alpha = 0.88f))) {
                 MoveStrip(o, ply, onPick = { go(it) })
             }
-            Spacer(Modifier.weight(1f))
+            // The free space under the moves: swipe left for the next move, right for the one before.
+            Box(
+                Modifier.weight(1f).fillMaxWidth().pointerInput(ply, exploring) {
+                    var dx = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = { dx = 0f },
+                        onDragEnd = {
+                            if (dx < -60f) {
+                                go(ply + 1)
+                            } else if (dx > 60f) {
+                                // In a side line: one of your moves back first.
+                                if (explore.isNotEmpty()) explore = explore.dropLast(1) else go(ply - 1)
+                            }
+                        },
+                    ) { _, d -> dx += d }
+                },
+            )
             // Bottom bar.
             Row(
                 Modifier.fillMaxWidth().background(C.bar).padding(horizontal = 8.dp, vertical = 8.dp),
