@@ -87,6 +87,8 @@ fun ReviewScreen(
     // are; any step through the game (arrows, the strip, Next, a swipe) goes back to it.
     var explore by remember { mutableStateOf<List<Pair<Position, Move>>>(emptyList()) }
     var liveEval by remember { mutableStateOf<PositionEval?>(null) }
+    /** What the engine found for each position of the side line (and the one it starts from). */
+    val sideEvals = remember { androidx.compose.runtime.mutableStateMapOf<String, PositionEval>() }
 
     fun go(p: Int) {
         val n = p.coerceIn(-1, last)
@@ -154,14 +156,42 @@ fun ReviewScreen(
     DisposableEffect(Unit) {
         onDispose { engine?.let { e -> thread { runCatching { e.stop() }.also { e.close() } } } }
     }
+    // The position the side line starts from already has the game's evaluation.
+    LaunchedEffect(exploring) {
+        if (exploring && !showingBest) sideEvals.putIfAbsent(gamePos.fen(), PositionEval(listOf(r.evals[ply + 1])))
+        if (!exploring) sideEvals.clear()
+    }
+    val beforePos: Position? = if (exploring) (if (explore.size >= 2) explore[explore.size - 2].first else gamePos) else null
     LaunchedEffect(shownPos.fen(), engine, exploring) {
-        liveEval = null
+        liveEval = sideEvals[shownPos.fen()]
         val e = engine ?: return@LaunchedEffect
-        if (!exploring || shownPos.legalMoves().isEmpty()) return@LaunchedEffect
+        if (!exploring) return@LaunchedEffect
+        val fen = shownPos.fen()
+        if (shownPos.legalMoves().isEmpty()) {
+            sideEvals[fen] = PositionEval(emptyList())
+            return@LaunchedEffect
+        }
         lock.withLock {
+            // The coach needs the position before your move too (it can't judge the move without it).
+            val prev = beforePos
+            if (prev != null && sideEvals[prev.fen()] == null && prev.legalMoves().isNotEmpty()) {
+                runCatching { kotlinx.coroutines.withContext(Dispatchers.IO) { e.analyse(prev.fen(), 16) } }
+                    .getOrNull()
+                    ?.let { sideEvals[prev.fen()] = it }
+            }
             coroutineScope {
                 var live = true
-                val work = async(Dispatchers.IO) { runCatching { e.analyse(shownPos.fen(), 24) { pe -> if (live) liveEval = pe } } }
+                val work =
+                    async(Dispatchers.IO) {
+                        runCatching {
+                            e.analyse(fen, 24) { pe ->
+                                if (live) {
+                                    liveEval = pe
+                                    sideEvals[fen] = pe
+                                }
+                            }
+                        }
+                    }
                 try {
                     work.await()
                 } finally {
@@ -206,7 +236,7 @@ fun ReviewScreen(
                 Spacer(Modifier.width(4.dp))
                 Bubble(Modifier.weight(1f)) {
                     AnimatedContent(
-                        targetState = Triple(ply, showingBest, exploring),
+                        targetState = Triple(ply, showingBest, explore.size),
                         transitionSpec = {
                             (fadeIn(tween(180, delayMillis = 60)) + scaleIn(tween(220, delayMillis = 60), initialScale = 0.94f))
                                 .togetherWith(fadeOut(tween(90)))
@@ -214,11 +244,8 @@ fun ReviewScreen(
                         },
                         label = "coach",
                     ) { (p, best, side) ->
-                        if (side) {
-                            Text(
-                                "Your own moves. Stockfish shows the best one with the arrow. Back to game, or step through the game, to leave.",
-                                style = body(16, FontWeight.Medium, C.bubbleText),
-                            )
+                        if (side > 0) {
+                            SideBubble(o, explore.take(side), gamePos, sideEvals)
                         } else {
                             BubbleBody(o, positions, p, best)
                         }
@@ -497,4 +524,50 @@ private fun BubbleBody(
 private fun chipBg(on: Boolean): Color {
     val c by animateColorAsState(if (on) C.panel2 else C.bg.copy(alpha = 0f), tween(180), label = "chip")
     return c
+}
+
+/**
+ * The coach on your own side line: judges your last move the same way as the game's moves,
+ * once Stockfish has looked at the positions before and after it.
+ */
+@Composable
+private fun SideBubble(
+    o: Opened,
+    line: List<Pair<Position, Move>>,
+    start: Position,
+    evals: Map<String, PositionEval>,
+) {
+    if (line.isEmpty()) return
+    val before = if (line.size >= 2) line[line.size - 2].first else start
+    val (after, m) = line.last()
+    val eb = evals[before.fen()]
+    val ea = evals[after.fen()]
+    if (eb == null || ea == null) {
+        Column {
+            Text(figurine(before.san(m), before.white) + " — let me look at that…", style = body(16, FontWeight.Bold, C.bubbleText))
+            Spacer(Modifier.height(4.dp))
+            Text("Your own moves now. Back to game, or step through the game, to leave.", style = body(14, color = C.bubbleText))
+        }
+        return
+    }
+    val game = com.verisonder.sonderchess.core.Game(emptyMap(), before.fen(), listOf(m))
+    val mini = com.verisonder.sonderchess.core.Classifier.review(game, listOf(eb, ea))
+    val mr = mini.moves.first()
+    val words = Explain.move(mini, 0, before.white == o.saved.meWhite)
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            LabelIcon(mr.label, 20.dp)
+            Spacer(Modifier.width(6.dp))
+            Text(
+                figurine(mr.san, mr.white) + words.headline.removePrefix(mr.san),
+                style = body(16, FontWeight.Bold, C.bubbleText),
+                modifier = Modifier.weight(1f),
+            )
+            Box(
+                Modifier.clip(RoundedCornerShape(4.dp)).background(Color(0xFFEEEEEE)).padding(horizontal = 6.dp, vertical = 2.dp),
+            ) { Text(evalText(mini.evals[1], null), style = body(12, FontWeight.Bold, C.bubbleText)) }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(words.line, style = body(14, color = C.bubbleText))
+    }
 }
