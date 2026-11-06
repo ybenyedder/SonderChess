@@ -12,7 +12,6 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -56,7 +55,6 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -84,7 +82,7 @@ fun ReviewScreen(
     val last = r.game.moves.size - 1
 
     // Your own moves from the position on the board (a side line): the game's moves stay as they
-    // are; any step through the game (arrows, the strip, Next, a swipe) goes back to it.
+    // are; any step through the game (arrows, the strip, Next) goes back to it.
     var explore by remember { mutableStateOf<List<Pair<Position, Move>>>(emptyList()) }
     var liveEval by remember { mutableStateOf<PositionEval?>(null) }
     /** What the engine found for each position of the side line (and the one it starts from). */
@@ -263,21 +261,7 @@ fun ReviewScreen(
                         last = shownMove,
                         arrows = boardArrows,
                         label = shownLabel,
-                        modifier =
-                            Modifier.size(boardSize).pointerInput(ply, exploring) {
-                                var dx = 0f
-                                detectHorizontalDragGestures(
-                                    onDragStart = { dx = 0f },
-                                    onDragEnd = {
-                                        if (dx < -60f) {
-                                            go(ply + 1)
-                                        } else if (dx > 60f) {
-                                            // In a side line: one of your moves back first.
-                                            if (explore.isNotEmpty()) explore = explore.dropLast(1) else go(ply - 1)
-                                        }
-                                    },
-                                ) { _, d -> dx += d }
-                            },
+                        modifier = Modifier.size(boardSize),
                     ) { m ->
                         Sounds.play(Sounds.eventFor(shownPos, m))
                         explore = explore + (shownPos.play(m) to m)
