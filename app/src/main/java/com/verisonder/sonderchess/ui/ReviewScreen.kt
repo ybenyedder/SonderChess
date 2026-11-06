@@ -105,21 +105,19 @@ fun ReviewScreen(
             showingBest -> Label.Best
             else -> mr.label
         }
+    val evalNow: EngineLine = r.evals[ply + 1]
+    // The arrow shows the best move for whoever is to move in the position on the board (after
+    // your move, your opponent's best reply). "Best" still shows what you could have played.
     val boardArrows =
-        if (arrows &&
-            mr != null &&
-            !showingBest &&
-            bestMove != null &&
-            mr.uci != mr.bestUci &&
-            mr.label != Label.Book &&
-            mr.label != Label.Brilliant &&
-            mr.label != Label.Best
-        ) {
-            listOf(bestMove)
+        if (arrows && !showingBest) {
+            listOfNotNull(
+                runCatching { Move.fromUci(evalNow.move) }
+                    .getOrNull()
+                    ?.takeIf { m -> positions[ply + 1].legalMoves().contains(m) },
+            )
         } else {
             emptyList()
         }
-    val evalNow: EngineLine = r.evals[ply + 1]
 
     // A sound for every step, not for the first screen.
     val firstShow = remember { booleanArrayOf(true) }
