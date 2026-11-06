@@ -33,6 +33,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
+import com.verisonder.sonderchess.core.PositionEval
+import com.verisonder.sonderchess.engine.Stockfish
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlin.concurrent.thread
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -74,9 +83,15 @@ fun ReviewScreen(
     val context = LocalContext.current
     val last = r.game.moves.size - 1
 
+    // Your own moves from the position on the board (a side line): the game's moves stay as they
+    // are; any step through the game (arrows, the strip, Next, a swipe) goes back to it.
+    var explore by remember { mutableStateOf<List<Pair<Position, Move>>>(emptyList()) }
+    var liveEval by remember { mutableStateOf<PositionEval?>(null) }
+
     fun go(p: Int) {
         val n = p.coerceIn(-1, last)
         showBest = false
+        explore = emptyList()
         ply = n
     }
 
@@ -105,19 +120,59 @@ fun ReviewScreen(
             showingBest -> Label.Best
             else -> mr.label
         }
-    val evalNow: EngineLine = r.evals[ply + 1]
+    val exploring = explore.isNotEmpty()
+    val gamePos = boardPos
+    val shownPos: Position = if (exploring) explore.last().first else gamePos
+    val shownMove: Move? = if (exploring) explore.last().second else boardMove
+    val shownLabel: Label? = if (exploring) null else boardLabel
+    val evalNow: EngineLine =
+        if (exploring) {
+            liveEval?.lines?.firstOrNull() ?: r.evals[ply + 1]
+        } else {
+            r.evals[ply + 1]
+        }
     // The arrow shows the best move for whoever is to move in the position on the board (after
     // your move, your opponent's best reply). "Best" still shows what you could have played.
     val boardArrows =
-        if (arrows && !showingBest) {
+        if (arrows && !showingBest && (!exploring || liveEval != null)) {
             listOfNotNull(
                 runCatching { Move.fromUci(evalNow.move) }
                     .getOrNull()
-                    ?.takeIf { m -> positions[ply + 1].legalMoves().contains(m) },
+                    ?.takeIf { m -> shownPos.legalMoves().contains(m) },
             )
         } else {
             emptyList()
         }
+
+    // Stockfish keeps looking at your side line as you play it, deeper and deeper, so the arrow
+    // and the bar always show the best move there. Started the first time you move a piece.
+    var engine by remember { mutableStateOf<Stockfish?>(null) }
+    val lock = remember { Mutex() }
+    LaunchedEffect(exploring) {
+        if (exploring && engine == null) engine = runCatching { Stockfish.start(context) }.getOrNull()
+    }
+    DisposableEffect(Unit) {
+        onDispose { engine?.let { e -> thread { runCatching { e.stop() }.also { e.close() } } } }
+    }
+    LaunchedEffect(shownPos.fen(), engine, exploring) {
+        liveEval = null
+        val e = engine ?: return@LaunchedEffect
+        if (!exploring || shownPos.legalMoves().isEmpty()) return@LaunchedEffect
+        lock.withLock {
+            coroutineScope {
+                var live = true
+                val work = async(Dispatchers.IO) { runCatching { e.analyse(shownPos.fen(), 24) { pe -> if (live) liveEval = pe } } }
+                try {
+                    work.await()
+                } finally {
+                    if (!work.isCompleted) {
+                        live = false
+                        runCatching { e.stop() }
+                    }
+                }
+            }
+        }
+    }
 
     // A sound for every step, not for the first screen.
     val firstShow = remember { booleanArrayOf(true) }
@@ -151,14 +206,23 @@ fun ReviewScreen(
                 Spacer(Modifier.width(4.dp))
                 Bubble(Modifier.weight(1f)) {
                     AnimatedContent(
-                        targetState = ply to showingBest,
+                        targetState = Triple(ply, showingBest, exploring),
                         transitionSpec = {
                             (fadeIn(tween(180, delayMillis = 60)) + scaleIn(tween(220, delayMillis = 60), initialScale = 0.94f))
                                 .togetherWith(fadeOut(tween(90)))
                                 .using(SizeTransform(clip = false))
                         },
                         label = "coach",
-                    ) { (p, best) -> BubbleBody(o, positions, p, best) }
+                    ) { (p, best, side) ->
+                        if (side) {
+                            Text(
+                                "Your own moves. Stockfish shows the best one with the arrow. Back to game, or step through the game, to leave.",
+                                style = body(16, FontWeight.Medium, C.bubbleText),
+                            )
+                        } else {
+                            BubbleBody(o, positions, p, best)
+                        }
+                    }
                 }
             }
             // Board with the eval bar.
@@ -166,14 +230,14 @@ fun ReviewScreen(
                 val boardSize = maxWidth - 18.dp
                 Row(Modifier.height(boardSize)) {
                     EvalBar(evalNow, flipped, Modifier.fillMaxHeight())
-                    ChessBoard(
-                        position = boardPos,
-                        last = boardMove,
-                        label = boardLabel,
-                        arrows = boardArrows,
+                    InteractiveBoard(
+                        position = shownPos,
                         flipped = flipped,
+                        last = shownMove,
+                        arrows = boardArrows,
+                        label = shownLabel,
                         modifier =
-                            Modifier.size(boardSize).pointerInput(ply) {
+                            Modifier.size(boardSize).pointerInput(ply, exploring) {
                                 var dx = 0f
                                 detectHorizontalDragGestures(
                                     onDragStart = { dx = 0f },
@@ -181,12 +245,16 @@ fun ReviewScreen(
                                         if (dx < -60f) {
                                             go(ply + 1)
                                         } else if (dx > 60f) {
-                                            go(ply - 1)
+                                            // In a side line: one of your moves back first.
+                                            if (explore.isNotEmpty()) explore = explore.dropLast(1) else go(ply - 1)
                                         }
                                     },
                                 ) { _, d -> dx += d }
                             },
-                    )
+                    ) { m ->
+                        Sounds.play(Sounds.eventFor(shownPos, m))
+                        explore = explore + (shownPos.play(m) to m)
+                    }
                 }
             }
             Spacer(Modifier.height(10.dp))
@@ -203,7 +271,7 @@ fun ReviewScreen(
                 BarButton(
                     "Best",
                     on = showingBest,
-                    enabled = mr != null && bestMove != null && mr.label != Label.Best && mr.label != Label.Book,
+                    enabled = !exploring && mr != null && bestMove != null && mr.label != Label.Best && mr.label != Label.Book,
                 ) {
                     showBest = !showBest
                 }
@@ -213,8 +281,10 @@ fun ReviewScreen(
                 }
                 Spacer(Modifier.width(8.dp))
                 Box(Modifier.weight(1f)) {
-                    GreenButton(if (ply >= last) "Done" else "Next", height = 52.dp) {
-                        if (ply >=
+                    GreenButton(if (exploring) "Back to game" else if (ply >= last) "Done" else "Next", height = 52.dp) {
+                        if (exploring) {
+                            explore = emptyList()
+                        } else if (ply >=
                             last
                         ) {
                             AppModel.screen = Screen.Summary(o.saved.id)
