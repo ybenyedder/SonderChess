@@ -118,6 +118,8 @@ fun ChessBoard(
     set: PieceSet = AppModel.pieces,
     /** Squares tinted under the pieces (a selected piece, a hint, a right or wrong answer). */
     marks: Map<Int, Color> = emptyMap(),
+    /** A square whose piece isn't drawn (it's being carried by a finger). */
+    hidden: Int? = null,
 ) {
     val pieces = piecePainters(set)
     val tm = rememberTextMeasurer()
@@ -187,7 +189,7 @@ fun ChessBoard(
                 .orEmpty()
         for (sq in 0 until 64) {
             val p = position[sq]
-            if (p == 0 || sq in moving || (a != null && sq in a.fadeIn)) continue
+            if (p == 0 || sq == hidden || sq in moving || (a != null && sq in a.fadeIn)) continue
             val painter = pieces[p + 6] ?: continue
             val o = origin(sq)
             translate(o.x, o.y) { with(painter) { draw(Size(s, s)) } }

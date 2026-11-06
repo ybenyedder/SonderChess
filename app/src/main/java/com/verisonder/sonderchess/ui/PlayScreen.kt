@@ -4,6 +4,8 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -43,6 +45,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -65,7 +68,7 @@ import kotlin.concurrent.thread
 
 /**
  * A board you play moves on: tap a piece to see where it can go (dots, rings on captures),
- * tap a square to move there. Pawns reaching the last rank ask what to become.
+ * tap a square to move there, or pick the piece up and drop it on its square. Pawns reaching the last rank ask what to become.
  * [marks] tints squares (a right or wrong puzzle answer, a hint).
  */
 @Composable
@@ -84,6 +87,12 @@ fun InteractiveBoard(
     var selected by remember(fen) { mutableStateOf<Int?>(null) }
     var promo by remember(fen) { mutableStateOf<List<Move>?>(null) }
     val legal = remember(fen) { position.legalMoves() }
+    // Where a carried piece is under the finger, while one is being dragged.
+    var drag by remember(fen) { mutableStateOf<Offset?>(null) }
+    // A dropped piece is already on its square, so the board shouldn't slide it there again.
+    var dropped by remember { mutableStateOf(false) }
+    LaunchedEffect(fen) { dropped = false }
+    val painters = piecePainters()
     Box(modifier) {
         // Tints go under the pieces: the selected piece's square, and any hint or answer marks.
         val tints = selected?.let { marks + (it to Color(0x80F7EC74)) } ?: marks
@@ -94,25 +103,70 @@ fun InteractiveBoard(
             arrows = arrows,
             flipped = flipped,
             modifier = Modifier.fillMaxSize(),
+            animate = !dropped,
             marks = tints,
+            hidden = if (drag != null) selected else null,
         )
         Canvas(
             Modifier.fillMaxSize().pointerInput(fen, flipped, enabled) {
-                detectTapGestures { off ->
-                    if (!enabled) return@detectTapGestures
+                fun squareAt(o: Offset): Int? {
                     val s = size.width / 8f
-                    val x = (off.x / s).toInt().coerceIn(0, 7)
-                    val y = (off.y / s).toInt().coerceIn(0, 7)
-                    val tapped = sq(if (flipped) 7 - x else x, if (flipped) y else 7 - y)
-                    val here = selected?.let { from -> legal.filter { it.from == from && it.to == tapped } }.orEmpty()
-                    when {
-                        here.size > 1 -> promo = here
-                        here.size == 1 -> {
-                            selected = null
-                            onMove(here[0])
+                    if (o.x < 0f || o.y < 0f || o.x >= s * 8f || o.y >= s * 8f) return null
+                    val x = (o.x / s).toInt().coerceIn(0, 7)
+                    val y = (o.y / s).toInt().coerceIn(0, 7)
+                    return sq(if (flipped) 7 - x else x, if (flipped) y else 7 - y)
+                }
+
+                fun play(here: List<Move>) {
+                    if (here.size > 1) {
+                        promo = here
+                    } else {
+                        selected = null
+                        onMove(here[0])
+                    }
+                }
+                // Tap a piece then a square, or pick a piece up and drop it where it goes.
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    if (!enabled) return@awaitEachGesture
+                    val start = squareAt(down.position)
+                    val canLift = start != null && legal.any { it.from == start }
+                    var dragging = false
+                    var end = down.position
+                    while (true) {
+                        val ev = awaitPointerEvent()
+                        val c = ev.changes.firstOrNull { it.id == down.id } ?: break
+                        end = c.position
+                        if (!c.pressed) break
+                        if (!dragging && canLift && (c.position - down.position).getDistance() > viewConfiguration.touchSlop) {
+                            dragging = true
+                            selected = start
                         }
-                        legal.any { it.from == tapped } -> selected = if (selected == tapped) null else tapped
-                        else -> selected = null
+                        if (dragging) {
+                            drag = c.position
+                            c.consume()
+                        }
+                    }
+                    if (dragging) {
+                        drag = null
+                        val to = squareAt(end)
+                        val here = legal.filter { it.from == start && it.to == to }
+                        if (here.isNotEmpty()) {
+                            dropped = true
+                            play(here)
+                        }
+                        // Dropped somewhere it can't go: it goes back and stays selected.
+                    } else {
+                        val tapped = start ?: return@awaitEachGesture
+                        val here = selected?.let { from -> legal.filter { it.from == from && it.to == tapped } }.orEmpty()
+                        when {
+                            here.isNotEmpty() -> {
+                                dropped = false
+                                play(here)
+                            }
+                            canLift -> selected = if (selected == tapped) null else tapped
+                            else -> selected = null
+                        }
                     }
                 }
             },
@@ -135,12 +189,27 @@ fun InteractiveBoard(
                     }
                 }
             }
+            // The carried piece: a ring on the square under it, and the piece a bit bigger, on top.
+            val carried = drag
+            val from = selected
+            if (carried != null && from != null) {
+                val x = (carried.x / s).toInt()
+                val y = (carried.y / s).toInt()
+                if (carried.x >= 0f && carried.y >= 0f && x in 0..7 && y in 0..7) {
+                    drawCircle(Color(0x40000000), s * 0.62f, Offset(x * s + s / 2f, y * s + s / 2f))
+                }
+                painters[position[from] + 6]?.let { p ->
+                    val sz = s * 1.4f
+                    translate(carried.x - sz / 2f, carried.y - sz * 0.75f) { with(p) { draw(Size(sz, sz)) } }
+                }
+            }
         }
     }
     promo?.let { options ->
         PromotionDialog(options, position.white) { m ->
             promo = null
             selected = null
+            if (m == null) dropped = false
             m?.let(onMove)
         }
     }
