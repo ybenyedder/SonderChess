@@ -12,8 +12,8 @@ android {
         applicationId = "com.verisonder.sonderchess"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.2.0"
+        versionCode = 4
+        versionName = "1.2.3"
         ndk {
             // Stockfish ships for 64-bit ARM phones only.
             abiFilters += "arm64-v8a"
