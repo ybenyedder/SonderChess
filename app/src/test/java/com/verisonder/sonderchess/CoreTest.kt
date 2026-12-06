@@ -112,4 +112,80 @@ class CoreTest {
                 .newRating(1200, 900, false, 30) < 1200,
         )
     }
+
+    @Test
+    fun fastAnalysisPlanAndSelectiveMultiPvMatchFullReview() {
+        val dir = File("src/test/resources")
+        val game = Pgn.parse(File(dir, "nidal-vs-aerial-powers.pgn").readText())
+        val txt = File(dir, "nidal-vs-aerial-powers.evals.json").readText()
+        val fullEvals =
+            Regex("\"lines\": \\[(.*?)\\]\\}")
+                .findAll(txt)
+                .map { r ->
+                    PositionEval(
+                        Regex("\\{\"move\": \"(\\w+)\", \"(cp|mate)\": (-?\\d+)\\}")
+                            .findAll(r.groupValues[1])
+                            .map {
+                                val v = it.groupValues[3].toInt()
+                                if (it.groupValues[2] == "cp") {
+                                    EngineLine(it.groupValues[1], cp = v)
+                                } else {
+                                    EngineLine(it.groupValues[1], mate = v)
+                                }
+                            }.toList(),
+                    )
+                }.toList()
+        val book = OpeningBook.parse(File("src/main/assets/openings.tsv").readText())
+        val positions = game.positions()
+
+        // 1. Verify plan covers all unique non-terminal, non-forced positions with reverse batches.
+        val plan = com.verisonder.sonderchess.core.FastAnalysis.buildPlan(positions, book, workerCount = 6)
+        assertTrue(plan.lastBookPos >= 4)
+        assertTrue(plan.terminal[positions.lastIndex])
+        val scheduled = plan.batches.flatMap { it.toList() }
+        assertEquals(plan.uniqueWorkCount, scheduled.size)
+        assertEquals(plan.uniqueWorkCount, scheduled.toSet().size)
+        for (batch in plan.batches) {
+            for (k in 0 until batch.size - 1) {
+                assertTrue("Batch must be reverse-ordered for TT reuse", batch[k] > batch[k + 1])
+            }
+        }
+
+        // 2. Simulate Pass 1 (MultiPV=1 only) + selective Pass 2 (MultiPV=2 only on candidates).
+        val pass1 = fullEvals.map { pe -> PositionEval(pe.lines.take(1), pe.depth) }.toMutableList()
+        val candidates = com.verisonder.sonderchess.core.FastAnalysis.greatMoveCandidates(game, positions, pass1, book)
+        assertTrue("Selective MultiPV=2 should skip most positions", candidates.size < game.moves.size / 4)
+        for (idx in candidates) {
+            pass1[idx] = fullEvals[idx]
+        }
+
+        // 3. Prove 100% label and accuracy parity with full MultiPV=2 review.
+        val expected = Classifier.review(game, fullEvals, book)
+        val actual = Classifier.review(game, pass1, book)
+        assertEquals(expected.moves.map { it.label }, actual.moves.map { it.label })
+        assertEquals(expected.accuracyWhite, actual.accuracyWhite, 1e-9)
+        assertEquals(expected.accuracyBlack, actual.accuracyBlack, 1e-9)
+
+        // 4. Verify preset mapping (both new and legacy depths).
+        assertEquals(
+            com.verisonder.sonderchess.core.AnalysisPreset.Instant,
+            com.verisonder.sonderchess.core.AnalysisPreset.fromDepth(11),
+        )
+        assertEquals(
+            com.verisonder.sonderchess.core.AnalysisPreset.Instant,
+            com.verisonder.sonderchess.core.AnalysisPreset.fromDepth(12),
+        )
+        assertEquals(
+            com.verisonder.sonderchess.core.AnalysisPreset.Fast,
+            com.verisonder.sonderchess.core.AnalysisPreset.fromDepth(14),
+        )
+        assertEquals(
+            com.verisonder.sonderchess.core.AnalysisPreset.Fast,
+            com.verisonder.sonderchess.core.AnalysisPreset.fromDepth(16),
+        )
+        assertEquals(
+            com.verisonder.sonderchess.core.AnalysisPreset.Deep,
+            com.verisonder.sonderchess.core.AnalysisPreset.fromDepth(20),
+        )
+    }
 }

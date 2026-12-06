@@ -89,7 +89,7 @@ object Sounds {
         pool =
             SoundPool
                 .Builder()
-                .setMaxStreams(4)
+                .setMaxStreams(8)
                 .setAudioAttributes(
                     AudioAttributes
                         .Builder()

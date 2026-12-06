@@ -20,6 +20,10 @@ class Stockfish private constructor(
 ) : AutoCloseable {
     private val input = OutputStreamWriter(process.outputStream)
     private val output = BufferedReader(InputStreamReader(process.inputStream))
+    private var currentMultiPv = 2
+
+    val isAlive: Boolean
+        get() = process.isAlive
 
     @Synchronized
     private fun send(cmd: String) {
@@ -42,14 +46,23 @@ class Stockfish private constructor(
     private fun handshake(
         threads: Int,
         hashMb: Int,
+        multiPv: Int,
     ) {
         send("uci")
         readUntil("uciok")
         send("setoption name Threads value $threads")
         send("setoption name Hash value $hashMb")
-        send("setoption name MultiPV value 2")
+        send("setoption name MultiPV value $multiPv")
+        currentMultiPv = multiPv
         send("isready")
         readUntil("readyok")
+    }
+
+    fun setMultiPv(count: Int) {
+        val clamped = count.coerceIn(1, 2)
+        if (clamped == currentMultiPv) return
+        send("setoption name MultiPV value $clamped")
+        currentMultiPv = clamped
     }
 
     fun newGame() {
@@ -62,35 +75,54 @@ class Stockfish private constructor(
     fun stop() = send("stop")
 
     /**
-     * Analyses [fen] to [depth] and returns up to two lines, scores from White's side.
-     * [onUpdate], if given, hears the lines as they deepen. Blocking: call from a background thread.
+     * Analyses [fen] up to [depth] (and optional [nodes] cap) and returns up to [currentMultiPv]
+     * lines, scores from White's side. [onUpdate], if given, hears the lines as they deepen.
+     * Blocking: call from a background thread.
      */
     fun analyse(
         fen: String,
         depth: Int,
+        nodes: Int = 0,
+        earlyMateStop: Boolean = false,
         onUpdate: ((PositionEval) -> Unit)? = null,
     ): PositionEval {
-        val whiteToMove = fen.split(' ').getOrNull(1) != "b"
-        val lines = arrayOfNulls<EngineLine>(2)
+        val whiteToMove = sideToMoveIsWhite(fen)
+        val sign = if (whiteToMove) 1 else -1
+        val maxPv = currentMultiPv
+        val lines = arrayOfNulls<EngineLine>(maxPv)
         var reached = 0
+        var stoppedEarly = false
         send("position fen $fen")
-        send("go depth $depth")
+        send(if (nodes > 0) "go depth $depth nodes $nodes" else "go depth $depth")
         readUntil("bestmove") { line ->
-            if (!line.startsWith("info ") || !line.contains(" pv ")) return@readUntil
-            val t = line.split(' ')
-            val d = t.valueAfter("depth")?.toIntOrNull() ?: return@readUntil
-            val pv = (t.valueAfter("multipv")?.toIntOrNull() ?: 1) - 1
-            if (pv !in 0..1) return@readUntil
-            val si = t.indexOf("score")
-            if (si < 0 || si + 2 >= t.size) return@readUntil
-            val move = t.valueAfter("pv") ?: return@readUntil
-            val v = t[si + 2].toIntOrNull() ?: return@readUntil
-            val sign = if (whiteToMove) 1 else -1
-            lines[pv] = if (t[si + 1] == "mate") EngineLine(move, mate = v * sign) else EngineLine(move, cp = v * sign)
-            reached = maxOf(reached, d)
-            onUpdate?.invoke(PositionEval(lines.filterNotNull(), reached))
+            if (!line.startsWith("info ")) return@readUntil
+            val pvIdx = line.indexOf(" pv ")
+            if (pvIdx < 0) return@readUntil
+            // Skip aspiration-window bounds so we only record exact scores.
+            if (line.contains("upperbound") || line.contains("lowerbound")) return@readUntil
+            val d = parseIntAfter(line, " depth ") ?: return@readUntil
+            val pv = (parseIntAfter(line, " multipv ") ?: 1) - 1
+            if (pv !in 0 until maxPv) return@readUntil
+            val scoreIdx = line.indexOf(" score ")
+            if (scoreIdx < 0) return@readUntil
+            val kindStart = scoreIdx + 7
+            val isMate = line.startsWith("mate ", kindStart)
+            val isCp = !isMate && line.startsWith("cp ", kindStart)
+            if (!isMate && !isCp) return@readUntil
+            val valStart = kindStart + if (isMate) 5 else 3
+            val v = parseIntAt(line, valStart) ?: return@readUntil
+            val move = parseTokenAt(line, pvIdx + 4) ?: return@readUntil
+            lines[pv] = if (isMate) EngineLine(move, mate = v * sign) else EngineLine(move, cp = v * sign)
+            if (d > reached) reached = d
+            if (earlyMateStop && !stoppedEarly && maxPv == 1 && isMate && d >= 7 && kotlin.math.abs(v) <= 3) {
+                stoppedEarly = true
+                send("stop")
+            }
+            if (onUpdate != null) {
+                onUpdate.invoke(PositionEval(collectLines(lines), reached))
+            }
         }
-        return PositionEval(lines.filterNotNull(), reached)
+        return PositionEval(collectLines(lines), reached)
     }
 
     /**
@@ -103,7 +135,7 @@ class Stockfish private constructor(
         elo: Int?,
         movetimeMs: Int,
     ): String? {
-        send("setoption name MultiPV value 1")
+        setMultiPv(1)
         send("setoption name Skill Level value $skill")
         if (elo != null) {
             send("setoption name UCI_LimitStrength value true")
@@ -129,20 +161,72 @@ class Stockfish private constructor(
             context: Context,
             threads: Int = defaultThreads(),
             hashMb: Int = 64,
+            multiPv: Int = 2,
         ): Stockfish =
             withContext(Dispatchers.IO) {
                 val bin = binary(context)
                 require(bin.exists()) { "The chess engine is missing from this build." }
                 val p = ProcessBuilder(bin.absolutePath).redirectErrorStream(true).start()
-                Stockfish(p).also { it.handshake(threads, hashMb) }
+                Stockfish(p).also { it.handshake(threads, hashMb, multiPv) }
             }
 
         /** Leave a core free so the phone stays responsive. */
         fun defaultThreads() = (Runtime.getRuntime().availableProcessors() - 1).coerceIn(1, 4)
 
-        private fun List<String>.valueAfter(key: String): String? {
-            val i = indexOf(key)
-            return if (i >= 0 && i + 1 < size) this[i + 1] else null
+        /** Parallel 1-thread workers for game analysis: near-linear scaling on multi-core phones. */
+        fun defaultWorkers() = (Runtime.getRuntime().availableProcessors() - 1).coerceIn(2, 6)
+
+        /** Compact per-worker hash (16 MB) for fast init, high L3 cache hit rate, and low RAM. */
+        fun defaultWorkerHashMb() = 16
+
+        private fun sideToMoveIsWhite(fen: String): Boolean {
+            val sp = fen.indexOf(' ')
+            return sp < 0 || sp + 1 >= fen.length || fen[sp + 1] != 'b'
+        }
+
+        private fun collectLines(lines: Array<EngineLine?>): List<EngineLine> {
+            val out = ArrayList<EngineLine>(lines.size)
+            for (l in lines) if (l != null) out.add(l)
+            return out
+        }
+
+        private fun parseIntAfter(
+            line: String,
+            key: String,
+        ): Int? {
+            val i = line.indexOf(key)
+            if (i < 0) return null
+            return parseIntAt(line, i + key.length)
+        }
+
+        private fun parseIntAt(
+            line: String,
+            start: Int,
+        ): Int? {
+            if (start >= line.length) return null
+            var i = start
+            var neg = false
+            if (line[i] == '-') {
+                neg = true
+                i++
+            }
+            if (i >= line.length || line[i] !in '0'..'9') return null
+            var n = 0
+            while (i < line.length && line[i] in '0'..'9') {
+                n = n * 10 + (line[i] - '0')
+                i++
+            }
+            return if (neg) -n else n
+        }
+
+        private fun parseTokenAt(
+            line: String,
+            start: Int,
+        ): String? {
+            if (start >= line.length) return null
+            var end = start
+            while (end < line.length && line[end] != ' ') end++
+            return if (end > start) line.substring(start, end) else null
         }
     }
 }

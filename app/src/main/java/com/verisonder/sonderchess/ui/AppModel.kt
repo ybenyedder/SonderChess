@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.verisonder.sonderchess.core.AnalysisPreset
 import com.verisonder.sonderchess.core.Classifier
 import com.verisonder.sonderchess.core.Game
 import com.verisonder.sonderchess.core.OpeningBook
@@ -19,13 +20,15 @@ import com.verisonder.sonderchess.data.Player
 import com.verisonder.sonderchess.data.Profile
 import com.verisonder.sonderchess.data.SavedGame
 import com.verisonder.sonderchess.data.Store
-import com.verisonder.sonderchess.engine.Stockfish
+import com.verisonder.sonderchess.engine.FastAnalyser
+import com.verisonder.sonderchess.engine.StockfishPool
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -387,7 +390,10 @@ object AppModel {
         puzzleRating = store.puzzleRating
         puzzleStreak = store.puzzleStreak
         Sounds.init(app)
+        Sounds.preload(soundSet)
         ChessComApi.cacheDir = java.io.File(app.filesDir, "chesscom").apply { mkdirs() }
+        scope.launch(Dispatchers.IO) { runCatching { book() } }
+        StockfishPool.prewarm(app, count = 2)
         refresh()
         refreshAccount()
         watchNetwork()
@@ -535,12 +541,11 @@ object AppModel {
         start {
             val game = Pgn.parse(g.pgn)
             val me = username.orEmpty()
-            val (wa, ba) = withContext(Dispatchers.IO) { ChessComApi.avatar(g.white) to ChessComApi.avatar(g.black) }
             val fetched =
                 FetchedGame(
                     game,
-                    Player(g.white, g.whiteRating, false, wa),
-                    Player(g.black, g.blackRating, false, ba),
+                    Player(g.white, g.whiteRating, false, null),
+                    Player(g.black, g.blackRating, false, null),
                     g.id.substringAfter('-'),
                     g.id.substringBefore('-'),
                 )
@@ -702,30 +707,31 @@ object AppModel {
         fresh: Boolean = false,
     ) {
         val id = "${fetched.kind}-${fetched.id}"
-        val depth = store.depth
+        val preset = AnalysisPreset.fromDepth(store.depth)
+        val depth = preset.depth
         store.load(id)?.takeIf { !fresh && it.depth >= depth }?.let {
             open(it)
             return
         }
-        val f = withAvatars(fetched)
-        val positions = f.game.positions()
-        screen = Screen.Analysing(f.white.name, f.black.name, 0, positions.size)
-        val evals = ArrayList<PositionEval>(positions.size)
-        val engine = Stockfish.start(app)
-        try {
-            engine.newGame()
-            withContext(Dispatchers.IO) {
-                for ((i, p) in positions.withIndex()) {
-                    ensureActive()
-                    val over = p.legalMoves().isEmpty()
-                    evals.add(if (over) PositionEval(emptyList()) else engine.analyse(p.fen(), depth))
-                    screen = Screen.Analysing(f.white.name, f.black.name, i + 1, positions.size, p.fen())
-                }
+        val positions = fetched.game.positions()
+        screen = Screen.Analysing(fetched.white.name, fetched.black.name, 0, positions.size)
+        val openingBook = book()
+        val (f, evals) =
+            coroutineScope {
+                val avatars = async(Dispatchers.IO) { runCatching { withAvatars(fetched) }.getOrDefault(fetched) }
+                val analyzed =
+                    FastAnalyser.analyse(
+                        context = app,
+                        game = fetched.game,
+                        positions = positions,
+                        book = openingBook,
+                        preset = preset,
+                    ) { done, total, fen ->
+                        screen = Screen.Analysing(fetched.white.name, fetched.black.name, done, total, fen)
+                    }
+                avatars.await() to analyzed
             }
-        } finally {
-            withContext(Dispatchers.IO) { engine.close() }
-        }
-        val review = Classifier.review(f.game, evals, book())
+        val review = Classifier.review(f.game, evals, openingBook)
         val saved =
             SavedGame(
                 id,

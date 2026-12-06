@@ -349,10 +349,11 @@ fun MoreScreen() {
             Text("Depth", style = body(15, FontWeight.Bold))
             Text("Deeper is more accurate but slower.", style = body(13, color = C.faint))
             Spacer(Modifier.height(8.dp))
-            val depths = listOf(12, 16, 20)
-            SlidingSegments(listOf("Fast", "Normal", "Deep"), depths.indexOf(depth).coerceAtLeast(0), track = C.panel, pill = C.panel2) {
-                depth = depths[it]
-                AppModel.setDepth(depths[it])
+            val presets = com.verisonder.sonderchess.core.AnalysisPreset.entries
+            val selectedPreset = com.verisonder.sonderchess.core.AnalysisPreset.fromDepth(depth)
+            SlidingSegments(presets.map { it.label }, presets.indexOf(selectedPreset).coerceAtLeast(0), track = C.panel, pill = C.panel2) {
+                depth = presets[it].depth
+                AppModel.setDepth(presets[it].depth)
             }
             Section("Look")
             MoreRow(1, "Theme", "${AppModel.board.name} board · ${AppModel.pieces.name} pieces") { AppModel.screen = Screen.Theme }
