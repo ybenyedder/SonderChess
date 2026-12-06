@@ -98,7 +98,7 @@ object FastAnalyser {
                                     val isBook = posIdx <= plan.lastBookPos
                                     val d = if (isBook) preset.bookDepth else preset.depth
                                     val nodes = if (isBook) preset.bookNodes else preset.maxNodes
-                                    val pe = sf.analyse(fen, d, nodes = nodes, earlyMateStop = !isBook)
+                                    val pe = sf.analyse(fen, d, nodes = nodes, earlyDecidedStop = !isBook)
                                     evals[posIdx] = pe
                                     var delta = 1
                                     val dups = plan.duplicates[posIdx]

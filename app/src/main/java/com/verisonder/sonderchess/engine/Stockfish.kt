@@ -83,7 +83,7 @@ class Stockfish private constructor(
         fen: String,
         depth: Int,
         nodes: Int = 0,
-        earlyMateStop: Boolean = false,
+        earlyDecidedStop: Boolean = false,
         onUpdate: ((PositionEval) -> Unit)? = null,
     ): PositionEval {
         val whiteToMove = sideToMoveIsWhite(fen)
@@ -114,7 +114,9 @@ class Stockfish private constructor(
             val move = parseTokenAt(line, pvIdx + 4) ?: return@readUntil
             lines[pv] = if (isMate) EngineLine(move, mate = v * sign) else EngineLine(move, cp = v * sign)
             if (d > reached) reached = d
-            if (earlyMateStop && !stoppedEarly && maxPv == 1 && isMate && d >= 7 && kotlin.math.abs(v) <= 3) {
+            // Once a position is clearly decided (mate or >= ±11 pawns, where win() is >94% saturated),
+            // stop early at depth >= 6 instead of burning the full node budget.
+            if (earlyDecidedStop && !stoppedEarly && maxPv == 1 && d >= 6 && (isMate || kotlin.math.abs(v) >= 1100)) {
                 stoppedEarly = true
                 send("stop")
             }
@@ -174,7 +176,7 @@ class Stockfish private constructor(
         fun defaultThreads() = (Runtime.getRuntime().availableProcessors() - 1).coerceIn(1, 4)
 
         /** Parallel 1-thread workers for game analysis: near-linear scaling on multi-core phones. */
-        fun defaultWorkers() = (Runtime.getRuntime().availableProcessors() - 1).coerceIn(2, 6)
+        fun defaultWorkers() = (Runtime.getRuntime().availableProcessors() - 1).coerceIn(2, 7)
 
         /** Compact per-worker hash (16 MB) for fast init, high L3 cache hit rate, and low RAM. */
         fun defaultWorkerHashMb() = 16

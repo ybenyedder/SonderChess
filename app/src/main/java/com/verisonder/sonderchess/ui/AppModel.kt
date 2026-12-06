@@ -393,7 +393,7 @@ object AppModel {
         Sounds.preload(soundSet)
         ChessComApi.cacheDir = java.io.File(app.filesDir, "chesscom").apply { mkdirs() }
         scope.launch(Dispatchers.IO) { runCatching { book() } }
-        StockfishPool.prewarm(app, count = 2)
+        StockfishPool.prewarm(app, count = 3)
         refresh()
         refreshAccount()
         watchNetwork()
