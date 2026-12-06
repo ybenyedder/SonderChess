@@ -74,7 +74,7 @@ class Store(
 
     /** Engine depth per position. */
     var depth: Int
-        get() = prefs.getInt("depth", 16)
+        get() = prefs.getInt("depth", com.verisonder.sonderchess.core.AnalysisPreset.Instant.depth)
         set(v) = prefs.edit().putInt("depth", v).apply()
 
     /** You said "Not now" to choosing a Chess.com player. */

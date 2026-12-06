@@ -27,11 +27,20 @@ def sweep(f0, f1, sec, decay, amp=1.0):
     return amp * np.sin(ph) * env(sec, decay)
 
 # One "tap" per set: what a piece landing sounds like.
-def tap_default(power=1.0):
-    n = rng.standard_normal(int(SR * 0.09))
-    knock = band(n, 700, 3500) * env(0.09, 0.012) * 0.9
-    body = mix(tone(170, 0.12, 0.03, 0.8), tone(320, 0.08, 0.015, 0.4))
-    return mix(knock, body) * power
+def tap_default(power=1.0, pitch=1.0):
+    # Dry, crisp hardwood piece landing on a wooden board (Chess.com-style):
+    # tight wood-on-wood transient + fast-damped wooden formants, no muddy low-frequency sine tail.
+    n1 = rng.standard_normal(int(SR * 0.045))
+    click = band(n1, 1100, 4800) * env(0.045, 0.0055, attack=0.0006) * 1.05
+    n2 = rng.standard_normal(int(SR * 0.03))
+    snap = band(n2, 2200, 6800) * env(0.03, 0.0028, attack=0.0004) * 0.45
+    wood = mix(
+        tone(215 * pitch, 0.045, 0.009, 0.28),
+        tone(410 * pitch, 0.055, 0.011, 0.42),
+        tone(760 * pitch, 0.04, 0.0075, 0.26),
+        tone(1380 * pitch, 0.028, 0.0045, 0.14),
+    )
+    return mix(click, snap, wood) * power
 def tap_nature(power=1.0):
     return mix(sweep(1400, 520, 0.16, 0.05, 0.9), tone(260, 0.1, 0.03, 0.25)) * power
 def tap_metal(power=1.0):
@@ -51,10 +60,18 @@ TAPS = {"default": tap_default, "nature": tap_nature, "metal": tap_metal, "marbl
 def events(tap, name):
     chime_base = {"default": 523, "nature": 660, "metal": 784, "marble": 880, "space": 440}[name]
     move = tap(1.0)
-    capture = mix(tap(1.25), pad(low(rng.standard_normal(int(SR * 0.05)), 1500) * env(0.05, 0.01) * 0.5, 0.004))
-    castle = mix(tap(0.9), pad(tap(0.9), 0.11))
-    check = mix(tap(1.0), pad(tone(chime_base * 2, 0.35, 0.09, 0.35), 0.03))
-    promote = mix(tap(1.0), pad(sweep(chime_base, chime_base * 2, 0.3, 0.12, 0.35), 0.04))
+    if name == "default":
+        scrape = band(rng.standard_normal(int(SR * 0.035)), 1400, 4200) * env(0.035, 0.007, attack=0.0005) * 0.45
+        capture = mix(tap_default(0.68, 1.18), pad(tap_default(1.18, 0.94), 0.014), pad(scrape, 0.006))
+        castle = mix(tap_default(0.92, 1.03), pad(tap_default(0.95, 0.93), 0.092))
+        woodblock = mix(tone(698, 0.09, 0.022, 0.28), tone(1046, 0.06, 0.014, 0.16))
+        check = mix(tap_default(1.0, 1.02), pad(woodblock, 0.022))
+        promote = mix(tap_default(1.0, 1.0), pad(tone(523, 0.11, 0.032, 0.24), 0.025), pad(tone(784, 0.15, 0.045, 0.26), 0.085))
+    else:
+        capture = mix(tap(1.25), pad(low(rng.standard_normal(int(SR * 0.05)), 1500) * env(0.05, 0.01) * 0.5, 0.004))
+        castle = mix(tap(0.9), pad(tap(0.9), 0.11))
+        check = mix(tap(1.0), pad(tone(chime_base * 2, 0.35, 0.09, 0.35), 0.03))
+        promote = mix(tap(1.0), pad(sweep(chime_base, chime_base * 2, 0.3, 0.12, 0.35), 0.04))
     end = mix(*(pad(tone(chime_base * r, 0.9, 0.35, 0.3), i * 0.09) for i, r in enumerate([1, 1.25, 1.5])))
     # Brilliant: the move itself, then a quick rising sparkle with a soft shimmer on top.
     # (Its own noise source, so adding it leaves every other sound exactly as it was.)

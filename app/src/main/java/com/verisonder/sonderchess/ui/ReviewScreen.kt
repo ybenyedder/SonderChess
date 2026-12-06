@@ -146,15 +146,35 @@ fun ReviewScreen(
             emptyList()
         }
 
-    // Stockfish keeps looking at your side line as you play it, deeper and deeper, so the arrow
-    // and the bar always show the best move there. Started the first time you move a piece.
+    // Stockfish is borrowed warm from StockfishPool when the review opens (0 ms startup) so moving
+    // pieces on the board immediately updates the arrow, eval bar and coach judgement.
     var engine by remember { mutableStateOf<Stockfish?>(null) }
     val lock = remember { Mutex() }
-    LaunchedEffect(exploring) {
-        if (exploring && engine == null) engine = runCatching { Stockfish.start(context) }.getOrNull()
+    val searching = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+    LaunchedEffect(Unit) {
+        engine =
+            runCatching {
+                com.verisonder.sonderchess.engine.StockfishPool
+                    .borrowSingle(context)
+                    .also { it.setMultiPv(2) }
+            }.getOrNull()
     }
     DisposableEffect(Unit) {
-        onDispose { engine?.let { e -> thread { runCatching { e.stop() }.also { e.close() } } } }
+        onDispose {
+            engine?.let { e ->
+                val busy = searching.get()
+                if (busy) {
+                    thread {
+                        runCatching { e.stop() }
+                        com.verisonder.sonderchess.engine.StockfishPool
+                            .returnSingle(e, clean = false)
+                    }
+                } else {
+                    com.verisonder.sonderchess.engine.StockfishPool
+                        .returnSingle(e, clean = true)
+                }
+            }
+        }
     }
     // The position the side line starts from already has the game's evaluation.
     LaunchedEffect(exploring) {
@@ -175,16 +195,26 @@ fun ReviewScreen(
             // The coach needs the position before your move too (it can't judge the move without it).
             val prev = beforePos
             if (prev != null && sideEvals[prev.fen()] == null && prev.legalMoves().isNotEmpty()) {
-                runCatching { kotlinx.coroutines.withContext(Dispatchers.IO) { e.analyse(prev.fen(), 16) } }
-                    .getOrNull()
-                    ?.let { sideEvals[prev.fen()] = it }
+                searching.set(true)
+                try {
+                    runCatching {
+                        kotlinx.coroutines.withContext(Dispatchers.IO) {
+                            e.setMultiPv(2)
+                            e.analyse(prev.fen(), depth = 12, nodes = 35_000)
+                        }
+                    }.getOrNull()?.let { sideEvals[prev.fen()] = it }
+                } finally {
+                    searching.set(false)
+                }
             }
             coroutineScope {
                 var live = true
+                searching.set(true)
                 val work =
                     async(Dispatchers.IO) {
                         runCatching {
-                            e.analyse(fen, 24) { pe ->
+                            e.setMultiPv(2)
+                            e.analyse(fen, depth = 20) { pe ->
                                 if (live) {
                                     liveEval = pe
                                     sideEvals[fen] = pe
@@ -199,6 +229,7 @@ fun ReviewScreen(
                         live = false
                         runCatching { e.stop() }
                     }
+                    searching.set(false)
                 }
             }
         }
